@@ -418,7 +418,12 @@ def snapshot(
 
     ytd_total_fee = ZERO
     months_in_ytd = sorted({(s.date.year, s.date.month) for s in ytd_states})
-    current_ym = (as_of.year, as_of.month)
+    # Pair accrued_fee with the month it actually represents. On Day 1 of a
+    # new month (Dec 1), the Day-1 fallback rewrites month_as_of back to the
+    # prior month (Nov 30) and reassigns accrued_fee to that month's stored
+    # fee; using as_of here would double-count it (once as "December's
+    # accrual", once as November's stored row in effective_fee_by_ym).
+    current_ym = (month_as_of.year, month_as_of.month)
     for ym in months_in_ytd:
         if ym == current_ym:
             # Current month — use the running accrual computed for MTD.
