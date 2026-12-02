@@ -263,6 +263,12 @@ class CapitalChangePoint(BaseModel):
     type: Literal["addition", "withdrawal"]
 
 
+class MonthTradingDaysPoint(BaseModel):
+    """NYSE trading-day count for one calendar month (Jan-Dec) of a year."""
+    month: int                                # 1-12
+    trading_days: int
+
+
 class AnnualProjectionTile(BaseModel):
     """Year-end projection that incorporates the user's planned future
     deposits/withdrawals. When the user has no plans, this equals the
@@ -297,3 +303,4 @@ class DashboardSnapshot(BaseModel):
     all_time_avg_net_pl: Decimal
     balance_series: list[BalancePoint]        # all-time, oldest first
     capital_changes: list[CapitalChangePoint] # historical deposits/withdrawals, oldest first
+    monthly_trading_days: list[MonthTradingDaysPoint]  # Jan-Dec of as_of's year

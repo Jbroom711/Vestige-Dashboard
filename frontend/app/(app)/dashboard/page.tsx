@@ -5,6 +5,7 @@ import DailyBarTile from "@/components/dashboard/DailyBarTile";
 import DailyBarsChart from "@/components/dashboard/DailyBarsChart";
 import MonthlyBarTile from "@/components/dashboard/MonthlyBarTile";
 import ScraperStatusLine from "@/components/dashboard/ScraperStatusLine";
+import TradingDaysList from "@/components/dashboard/TradingDaysList";
 import YearlyBarTile from "@/components/dashboard/YearlyBarTile";
 import { ApiError, apiServer } from "@/lib/api.server";
 import { formatMoney, formatSignedPercent } from "@/lib/format";
@@ -90,6 +91,11 @@ export default async function DashboardPage() {
       <AnnualProjectionTile
         data={snapshot.annualProjection}
         plannedChanges={snapshot.plannedChanges}
+      />
+
+      <TradingDaysList
+        rows={snapshot.monthlyTradingDays}
+        year={Number(snapshot.asOf.slice(0, 4))}
       />
     </div>
   );

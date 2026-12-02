@@ -170,6 +170,11 @@ export interface CapitalChangePoint {
   type: "addition" | "withdrawal";
 }
 
+export interface MonthTradingDaysPoint {
+  month: number;
+  tradingDays: number;
+}
+
 export interface AnnualProjectionTileData {
   startingBalance: MoneyStr;
   currentBalance: MoneyStr;
@@ -199,4 +204,5 @@ export interface DashboardSnapshot {
   allTimeAvgNetPl: MoneyStr;
   balanceSeries: BalancePoint[];
   capitalChanges: CapitalChangePoint[];
+  monthlyTradingDays: MonthTradingDaysPoint[];
 }

@@ -29,6 +29,7 @@ from app.schemas import (
     DashboardSummary,
     DayStateOut,
     MonthTile,
+    MonthTradingDaysPoint,
     PlannedCapitalChangeOut,
     YearTile,
 )
@@ -731,6 +732,20 @@ def snapshot(
         capital_changes=[
             CapitalChangePoint(date=c.date, amount=c.amount, type=c.type)
             for c in sorted_caps
+        ],
+        monthly_trading_days=[
+            MonthTradingDaysPoint(
+                month=m,
+                trading_days=len(
+                    trading_days_between(
+                        date(as_of.year, m, 1),
+                        date(as_of.year, 12, 31)
+                        if m == 12
+                        else date(as_of.year, m + 1, 1) - timedelta(days=1),
+                    )
+                ),
+            )
+            for m in range(1, 13)
         ],
     )
 
