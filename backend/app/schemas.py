@@ -171,14 +171,38 @@ class DailyTile(BaseModel):
     avg_net_pct_to_date: Decimal | None
 
 
+class ProjectionDetail(BaseModel):
+    """Projection figures derived from one specific daily-rate source.
+
+    Both Monthly and Yearly tiles expose two of these side-by-side:
+      - lifetime: geo-mean of ALL non-zero trading days ever.
+      - trailing30: geo-mean of the last 30 non-zero trading days (None when
+        history has fewer than 30 non-zero days).
+
+    projected_gross_pl / projected_net_pl are the period-scope projection:
+    month-scope on MonthTile, year-scope on YearTile. Same walk function
+    (project_year_with_plans), capped at month-end for Monthly — so
+    Monthly's December projection equals the December slice of Yearly's.
+
+    year_projected_*_pct is always year-scope (Option B): full-year
+    projected % = (YTD realized + remainder projected with this rate) /
+    year-start balance. Same number on both tiles for a given rate — it
+    tells you "what pace does this daily rate imply for the full year."
+    """
+    daily_gross_rate: Decimal
+    daily_net_rate: Decimal
+    projected_gross_pl: Decimal
+    projected_net_pl: Decimal
+    year_projected_gross_pct: Decimal
+    year_projected_net_pct: Decimal
+
+
 class MonthTile(BaseModel):
     """Month-to-date aggregate plus full-month projection.
 
-    Two projection styles are exposed:
-      - projected_*_pct are SIMPLE (avg_daily_rate × total_trading_days),
-        which is the user's "if every day looked like the average" view.
-      - projected_*_pl ($) use the COMPOUND monthly-fee model (gross
-        compounds intra-month, 40% pulled at month-end).
+    projected_*_pl ($) use the lifetime daily rate compounded over remaining
+    NYSE days × active_rate, fee at month-end. Same walk as YearTile.
+    projection_lifetime + projection_trailing30 expose both rate views.
     """
     year: int
     month: int
@@ -187,15 +211,18 @@ class MonthTile(BaseModel):
     gross_pct: Decimal                        # vs balance at start of month
     net_pl: Decimal
     net_pct: Decimal
-    # Projection
-    avg_daily_gross_rate: Decimal             # geo mean of MTD daily gross %s
-    avg_daily_net_rate: Decimal               # geo mean of MTD daily net %s
+    # Primary projection (lifetime-rate based — kept for backward compat)
+    avg_daily_gross_rate: Decimal             # lifetime geo-mean daily gross %
+    avg_daily_net_rate: Decimal               # lifetime geo-mean daily net %
     remaining_trading_days: int               # NYSE days from today to month-end
     total_trading_days: int                   # NYSE days in this month (full)
-    projected_gross_pl: Decimal               # full-month gross $ (compound)
-    projected_net_pl: Decimal                 # full-month net $ (compound, after fee)
-    projected_gross_pct: Decimal              # SIMPLE: avg_daily_gross × total_days
-    projected_net_pct: Decimal                # SIMPLE: avg_daily_net × total_days
+    projected_gross_pl: Decimal               # = projection_lifetime.projected_gross_pl
+    projected_net_pl: Decimal                 # = projection_lifetime.projected_net_pl
+    projected_gross_pct: Decimal              # = projection_lifetime.year_projected_gross_pct (Option B)
+    projected_net_pct: Decimal                # = projection_lifetime.year_projected_net_pct
+    # Side-by-side detail
+    projection_lifetime: ProjectionDetail
+    projection_trailing30: ProjectionDetail | None
     is_closed: bool = False                   # True when tile shows a fully-elapsed
                                               # prior month (Day-1-of-new-month
                                               # fallback). Frontend uses this to
@@ -206,8 +233,9 @@ class MonthTile(BaseModel):
 class YearTile(BaseModel):
     """Year-to-date aggregate plus full-year projection (monthly-fee model).
 
-    Same two-style projection as MonthTile: pct is SIMPLE
-    (avg_daily × total_days_in_year); $ is COMPOUND with monthly fees.
+    Uses lifetime daily rate as the primary input to project_year_with_plans,
+    compounded month-by-month with 40% fee at each month-end and active_rate
+    scaling of NYSE days.
     """
     year: int
     # Realized (YTD)
@@ -215,16 +243,19 @@ class YearTile(BaseModel):
     gross_pct: Decimal                        # vs balance at start of year
     net_pl: Decimal
     net_pct: Decimal
-    # Projection
-    avg_daily_gross_rate: Decimal             # geo mean of YTD daily gross %s
-    avg_daily_net_rate: Decimal               # geo mean of YTD daily net %s
+    # Primary projection (lifetime-rate based — kept for backward compat)
+    avg_daily_gross_rate: Decimal             # lifetime geo-mean daily gross %
+    avg_daily_net_rate: Decimal               # lifetime geo-mean daily net %
     remaining_trading_days: int               # NYSE days from today to Dec 31
     total_trading_days: int                   # NYSE days in this year
-    projected_gross_pl: Decimal               # full-year gross $ (compound)
-    projected_net_pl: Decimal                 # full-year net $ (compound, after fees)
-    projected_gross_pct: Decimal              # SIMPLE: avg_daily_gross × total_days
-    projected_net_pct: Decimal                # SIMPLE: avg_daily_net × total_days
+    projected_gross_pl: Decimal               # = projection_lifetime.projected_gross_pl
+    projected_net_pl: Decimal                 # = projection_lifetime.projected_net_pl
+    projected_gross_pct: Decimal              # = projection_lifetime.year_projected_gross_pct (Option B)
+    projected_net_pct: Decimal                # = projection_lifetime.year_projected_net_pct
     projected_year_end_balance: Decimal       # kept for reference
+    # Side-by-side detail
+    projection_lifetime: ProjectionDetail
+    projection_trailing30: ProjectionDetail | None
 
 
 class DailyBarPoint(BaseModel):

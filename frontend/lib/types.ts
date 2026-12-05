@@ -100,6 +100,22 @@ export interface DailyTile {
   avgNetPctToDate: PctStr | null;
 }
 
+/**
+ * Projection figures derived from one specific daily-rate source
+ * (lifetime = all history; trailing30 = last 30 non-zero trading days).
+ * projectedGrossPl/NetPl is period-scope: month on MonthTile, year on YearTile.
+ * yearProjectedGrossPct/NetPct is always year-scope (same number on both tiles
+ * for a given rate — tells you "what %/yr does this rate imply for the year").
+ */
+export interface ProjectionDetail {
+  dailyGrossRate: PctStr;
+  dailyNetRate: PctStr;
+  projectedGrossPl: MoneyStr;
+  projectedNetPl: MoneyStr;
+  yearProjectedGrossPct: PctStr;
+  yearProjectedNetPct: PctStr;
+}
+
 export interface MonthTile {
   year: number;
   month: number;
@@ -108,15 +124,17 @@ export interface MonthTile {
   grossPct: PctStr;
   netPl: MoneyStr;
   netPct: PctStr;
-  // Projection
+  // Primary projection = lifetime-rate (backward-compat flat fields).
   avgDailyGrossRate: PctStr;
   avgDailyNetRate: PctStr;
   remainingTradingDays: number;
   totalTradingDays: number;
   projectedGrossPl: MoneyStr;
   projectedNetPl: MoneyStr;
-  projectedGrossPct: PctStr;  // simple: avg_daily_gross × total_days
-  projectedNetPct: PctStr;    // simple: avg_daily_net × total_days
+  projectedGrossPct: PctStr;
+  projectedNetPct: PctStr;
+  projectionLifetime: ProjectionDetail;
+  projectionTrailing30: ProjectionDetail | null;
   isClosed: boolean;          // true only on Day-1-of-new-month fallback:
                               // tile shows the just-completed prior month.
 }
@@ -128,16 +146,18 @@ export interface YearTile {
   grossPct: PctStr;
   netPl: MoneyStr;
   netPct: PctStr;
-  // Projection
+  // Primary projection = lifetime-rate (backward-compat flat fields).
   avgDailyGrossRate: PctStr;
   avgDailyNetRate: PctStr;
   remainingTradingDays: number;
   totalTradingDays: number;
   projectedGrossPl: MoneyStr;
   projectedNetPl: MoneyStr;
-  projectedGrossPct: PctStr;  // simple
-  projectedNetPct: PctStr;    // simple
+  projectedGrossPct: PctStr;
+  projectedNetPct: PctStr;
   projectedYearEndBalance: MoneyStr;
+  projectionLifetime: ProjectionDetail;
+  projectionTrailing30: ProjectionDetail | null;
 }
 
 export interface DailyBarPoint {

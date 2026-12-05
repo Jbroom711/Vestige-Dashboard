@@ -94,45 +94,12 @@ def _compute_projections(
     latest = states[-1]
     as_of = date.today()
 
-    # --- Monthly projection (matches Monthly tile's Full Est.) ----------
-    month_first = date(as_of.year, as_of.month, 1)
-    mtd_states = [s for s in states if s.date >= month_first]
-    mtd_gross = sum((s.gross_pl for s in mtd_states), ZERO)
-    mtd_active = [s for s in mtd_states if s.prior_balance > 0 and s.gross_pl != 0]
-    if mtd_active:
-        f = Decimal("1")
-        for s in mtd_active:
-            f *= (Decimal("1") + s.gross_pl / s.prior_balance)
-        month_avg_gross_rate = f ** (Decimal("1") / Decimal(len(mtd_active))) - Decimal("1")
-    else:
-        month_avg_gross_rate = ZERO
-
-    if as_of.month == 12:
-        month_last_day = date(as_of.year, 12, 31)
-    else:
-        month_last_day = date(as_of.year, as_of.month + 1, 1) - timedelta(days=1)
-    remaining_month_days = len(trading_days_between(as_of + timedelta(days=1), month_last_day))
-    if month_avg_gross_rate > 0 and remaining_month_days > 0:
-        proj_remainder_factor = (Decimal("1") + month_avg_gross_rate) ** Decimal(remaining_month_days)
-        proj_remainder_gross = latest.closing_balance * (proj_remainder_factor - Decimal("1"))
-    else:
-        proj_remainder_gross = ZERO
-    month_proj_gross = mtd_gross + proj_remainder_gross
-    month_proj_net = (
-        month_proj_gross * (Decimal("1") - commission_rate)
-        if month_proj_gross > 0
-        else month_proj_gross
-    )
-
-    # --- Annual projection (matches Yearly tile's Full Est.) ------------
-    year_start = date(as_of.year, 1, 1)
-    ytd_states = [s for s in states if s.date >= year_start]
-    ytd_gross = sum((s.gross_pl for s in ytd_states), ZERO)
-    ytd_active = [s for s in ytd_states if s.prior_balance > 0 and s.gross_pl != 0]
-    if ytd_active:
+    # --- Lifetime daily rate (same as dashboard tiles) ------------------
+    all_active = [s for s in states if s.prior_balance > 0 and s.gross_pl != 0]
+    if all_active:
         fg = Decimal("1")
         fn = Decimal("1")
-        for s in ytd_active:
+        for s in all_active:
             fg *= (Decimal("1") + s.gross_pl / s.prior_balance)
             net_s = (
                 s.gross_pl * (Decimal("1") - commission_rate)
@@ -140,11 +107,24 @@ def _compute_projections(
                 else s.gross_pl
             )
             fn *= (Decimal("1") + net_s / s.prior_balance)
-        n_ytd = Decimal(len(ytd_active))
-        year_avg_gross_rate = fg ** (Decimal("1") / n_ytd) - Decimal("1")
-        year_avg_net_rate = fn ** (Decimal("1") / n_ytd) - Decimal("1")
+        n = Decimal(len(all_active))
+        lifetime_gross_rate = fg ** (Decimal("1") / n) - Decimal("1")
+        lifetime_net_rate = fn ** (Decimal("1") / n) - Decimal("1")
     else:
-        year_avg_gross_rate = year_avg_net_rate = ZERO
+        lifetime_gross_rate = lifetime_net_rate = ZERO
+
+    year_start = date(as_of.year, 1, 1)
+    ytd_states = [s for s in states if s.date >= year_start]
+    ytd_gross = sum((s.gross_pl for s in ytd_states), ZERO)
+
+    # Month trading-day window.
+    month_first = date(as_of.year, as_of.month, 1)
+    mtd_states = [s for s in states if s.date >= month_first]
+    mtd_gross = sum((s.gross_pl for s in mtd_states), ZERO)
+    if as_of.month == 12:
+        month_last_day = date(as_of.year, 12, 31)
+    else:
+        month_last_day = date(as_of.year, as_of.month + 1, 1) - timedelta(days=1)
 
     # Effective fees = manual override if present, else auto. Matches the
     # dashboard exactly so spoken numbers and visible numbers agree (e.g.
@@ -208,17 +188,32 @@ def _compute_projections(
         if hist_nyse_total > 0
         else Decimal("1")
     )
+    # Monthly projection = lifetime-rate walk capped at month-end.
+    month_proj = project_year_with_plans(
+        current_balance=latest.closing_balance,
+        as_of=as_of,
+        commission_rate=commission_rate,
+        daily_rate=lifetime_gross_rate,
+        active_rate=active_rate_for_proj,
+        planned_changes=[],
+        until_date=month_last_day,
+    )
+    # MTD net reuses the carryforward-aware accrued_fee computed above.
+    mtd_net = mtd_gross - accrued_fee
+    month_proj_gross = mtd_gross + month_proj.projected_gross_pl
+    month_proj_net = mtd_net + month_proj.projected_net_pl
+    # Yearly projection = lifetime-rate walk to Dec 31.
     annual_proj = project_year_with_plans(
         current_balance=latest.closing_balance,
         as_of=as_of,
         commission_rate=commission_rate,
-        daily_rate=year_avg_gross_rate,
+        daily_rate=lifetime_gross_rate,
         active_rate=active_rate_for_proj,
         planned_changes=[],
     )
     full_year_net = ytd_net + annual_proj.projected_net_pl
     total_year_nyse = len(trading_days_between(year_start, date(as_of.year, 12, 31)))
-    annual_net_pct = year_avg_net_rate * Decimal(total_year_nyse)
+    annual_net_pct = lifetime_net_rate * Decimal(total_year_nyse) * active_rate_for_proj
 
     return month_proj_gross, month_proj_net, full_year_net, annual_net_pct
 

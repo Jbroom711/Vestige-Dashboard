@@ -335,8 +335,10 @@ def project_year_with_plans(
     daily_rate: Decimal,
     active_rate: Decimal,
     planned_changes: list[CapitalChange],
+    until_date: date | None = None,
 ) -> AnnualProjectionResult:
-    """Walk month-by-month from as_of+1 to Dec 31 of as_of's year.
+    """Walk month-by-month from as_of+1 to `until_date` (default Dec 31 of
+    as_of's year).
 
     Within each month, capital changes split the month into subperiods. Each
     subperiod compounds at `daily_rate` for its share of active NYSE trading
@@ -344,10 +346,15 @@ def project_year_with_plans(
     month-end, 40% of the month's trading gain is deducted as fee (skipped
     on losing months). When planned_changes is empty, this matches the
     Yearly tile's existing forecast_year_end output.
+
+    Pass `until_date` = last day of as_of's month to get a MONTH-only slice
+    (used by the Monthly tile). The month-end fee still fires at that
+    month's calendar end. For any longer walk, the walk stops after
+    processing the month that contains `until_date`.
     """
     from app.holidays import trading_days_between
 
-    year_end = date(as_of.year, 12, 31)
+    year_end = until_date or date(as_of.year, 12, 31)
     caps_by_date: dict[date, Decimal] = {}
     for c in planned_changes:
         caps_by_date[c.date] = caps_by_date.get(c.date, Decimal("0")) + c.signed_amount
@@ -364,6 +371,8 @@ def project_year_with_plans(
         else:
             month_end = date(cur_y, cur_m + 1, 1) - timedelta(days=1)
             next_y, next_m = cur_y, cur_m + 1
+        # Cap at until_date so month-scope projections stop at month-end.
+        month_end = min(month_end, year_end)
         month_start = max(as_of + timedelta(days=1), date(cur_y, cur_m, 1))
 
         bal_start_of_month = bal
@@ -402,7 +411,7 @@ def project_year_with_plans(
             bal -= fee
             total_fees += fee
 
-        if next_y > as_of.year:
+        if month_end >= year_end or next_y > as_of.year:
             break
         cur_y, cur_m = next_y, next_m
 

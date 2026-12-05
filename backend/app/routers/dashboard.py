@@ -31,6 +31,7 @@ from app.schemas import (
     MonthTile,
     MonthTradingDaysPoint,
     PlannedCapitalChangeOut,
+    ProjectionDetail,
     YearTile,
 )
 from app.state import evolve_user_balance, evolve_user_balance_with_inputs
@@ -38,6 +39,25 @@ from app.state import evolve_user_balance, evolve_user_balance_with_inputs
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
 ZERO = Decimal("0")
+
+TRAILING_WINDOW_DAYS = 30  # number of non-zero trading days used for the "t30" rate
+
+
+def _geo_mean_rate(day_states, daily_net_fn) -> tuple[Decimal, Decimal]:
+    """Return (daily_gross_rate, daily_net_rate) as the geometric mean of
+    (1 + rate_per_day) across the given day_states, minus 1. Caller filters
+    to non-zero-gross days before calling."""
+    if not day_states:
+        return ZERO, ZERO
+    fg = Decimal("1")
+    fn = Decimal("1")
+    for s in day_states:
+        fg *= (Decimal("1") + s.gross_pl / s.prior_balance)
+        fn *= (Decimal("1") + daily_net_fn(s.gross_pl) / s.prior_balance)
+    n = Decimal(len(day_states))
+    return fg ** (Decimal("1") / n) - Decimal("1"), fn ** (Decimal("1") / n) - Decimal("1")
+
+
 
 
 def _load_profile_essentials(user_id: str) -> tuple[Decimal, date, Decimal]:
@@ -325,73 +345,7 @@ def snapshot(
         states_before_month[-1].closing_balance if states_before_month else starting
     )
 
-    # ---- Month projection ----
-    # Geo-mean MTD daily gross and net rates (used for the SIMPLE bar %).
-    mtd_active = [s for s in mtd_states if s.prior_balance > 0 and s.gross_pl != 0]
-    if mtd_active:
-        fg = Decimal("1")
-        fn = Decimal("1")
-        for s in mtd_active:
-            fg *= (Decimal("1") + s.gross_pl / s.prior_balance)
-            fn *= (Decimal("1") + daily_net(s.gross_pl) / s.prior_balance)
-        n = Decimal(len(mtd_active))
-        month_avg_gross_rate = fg ** (Decimal("1") / n) - Decimal("1")
-        month_avg_net_rate = fn ** (Decimal("1") / n) - Decimal("1")
-    else:
-        month_avg_gross_rate = ZERO
-        month_avg_net_rate = ZERO
-
-    # Trading-day counts (NYSE, no active-rate adjustment now).
-    if month_as_of.month == 12:
-        month_last_day = date(month_as_of.year, 12, 31)
-    else:
-        month_last_day = date(month_as_of.year, month_as_of.month + 1, 1) - timedelta(days=1)
-    month_first_day = date(month_as_of.year, month_as_of.month, 1)
-    total_month_nyse = len(trading_days_between(month_first_day, month_last_day))
-    nyse_remaining_month = len(trading_days_between(month_as_of + timedelta(days=1), month_last_day))
-
-    # Compound $ projection: geo-rate compounded over remaining NYSE days,
-    # then 40% fee on the resulting full month gross.
-    if month_avg_gross_rate > 0 and nyse_remaining_month > 0:
-        proj_remainder_factor = (Decimal("1") + month_avg_gross_rate) ** Decimal(nyse_remaining_month)
-        proj_remainder_gross = latest.closing_balance * (proj_remainder_factor - Decimal("1"))
-    else:
-        proj_remainder_gross = ZERO
-    month_proj_gross = mtd_gross + proj_remainder_gross
-    if is_past_month:
-        # Past month: projection equals actual. MTD and E columns match,
-        # and the bar % reflects the realized month return.
-        month_proj_net = mtd_net
-        month_simple_proj_gross_pct = _safe_pct(mtd_gross, balance_at_month_start)
-        month_simple_proj_net_pct = _safe_pct(mtd_net, balance_at_month_start)
-    else:
-        if month_proj_gross > 0:
-            month_proj_net = month_proj_gross * (Decimal("1") - commission_rate)
-        else:
-            month_proj_net = month_proj_gross
-        # SIMPLE projected % (bar display): avg_daily × total_trading_days
-        month_simple_proj_gross_pct = month_avg_gross_rate * Decimal(total_month_nyse)
-        month_simple_proj_net_pct = month_avg_net_rate * Decimal(total_month_nyse)
-
-    month_tile = MonthTile(
-        year=month_as_of.year,
-        month=month_as_of.month,
-        is_closed=(month_as_of != as_of),
-        gross_pl=mtd_gross,
-        gross_pct=_safe_pct(mtd_gross, balance_at_month_start),
-        net_pl=mtd_net,
-        net_pct=_safe_pct(mtd_net, balance_at_month_start),
-        avg_daily_gross_rate=month_avg_gross_rate,
-        avg_daily_net_rate=month_avg_net_rate,
-        remaining_trading_days=nyse_remaining_month,
-        total_trading_days=total_month_nyse,
-        projected_gross_pl=month_proj_gross,
-        projected_net_pl=month_proj_net,
-        projected_gross_pct=month_simple_proj_gross_pct,
-        projected_net_pct=month_simple_proj_net_pct,
-    )
-
-    # ---- year tile -------------------------------------------------------
+    # ---- YTD realized (needed by projection builder for year-scope %) ----
     year_start = date(as_of.year, 1, 1)
     states_before_year = [s for s in states if s.date < year_start]
     ytd_states = [s for s in states if s.date >= year_start]
@@ -446,31 +400,25 @@ def snapshot(
     balance_at_year_start = (
         states_before_year[-1].closing_balance if states_before_year else starting
     )
-    # ---- Year projection ----
-    # Geo-mean YTD daily gross and net rates.
-    ytd_active = [s for s in ytd_states if s.prior_balance > 0 and s.gross_pl != 0]
-    if ytd_active:
-        fg = Decimal("1")
-        fn = Decimal("1")
-        for s in ytd_active:
-            fg *= (Decimal("1") + s.gross_pl / s.prior_balance)
-            fn *= (Decimal("1") + daily_net(s.gross_pl) / s.prior_balance)
-        n = Decimal(len(ytd_active))
-        year_avg_gross_rate = fg ** (Decimal("1") / n) - Decimal("1")
-        year_avg_net_rate = fn ** (Decimal("1") / n) - Decimal("1")
-    else:
-        year_avg_gross_rate = ZERO
-        year_avg_net_rate = ZERO
 
-    # NYSE trading-day counts.
+    # ---- Rate sources: lifetime + trailing-30 (shared by both tiles) ----
+    # Non-zero-gross trading days ever; the last 30 form the trailing window.
+    all_active = [s for s in states if s.prior_balance > 0 and s.gross_pl != 0]
+    lifetime_gross_rate, lifetime_net_rate = _geo_mean_rate(all_active, daily_net)
+    if len(all_active) >= TRAILING_WINDOW_DAYS:
+        t30_gross_rate, t30_net_rate = _geo_mean_rate(
+            all_active[-TRAILING_WINDOW_DAYS:], daily_net
+        )
+        have_t30 = True
+    else:
+        t30_gross_rate = t30_net_rate = ZERO
+        have_t30 = False
+
+    # NYSE trading-day counts and active-rate (fraction of NYSE days traded).
     year_start_calendar = date(as_of.year, 1, 1)
     year_end_calendar = date(as_of.year, 12, 31)
     total_year_nyse = len(trading_days_between(year_start_calendar, year_end_calendar))
     nyse_remaining_year = len(trading_days_between(as_of + timedelta(days=1), year_end_calendar))
-
-    # Active rate: how often the user actually traded NYSE sessions historically.
-    # Used for both the Yearly tile and the Annual Projection tile so they
-    # agree on the projection methodology when no plans are active.
     hist_nyse_total = len(trading_days_between(min(s.date for s in states), as_of))
     active_count_total = sum(1 for s in states if s.gross_pl != 0)
     active_rate_for_proj = (
@@ -479,31 +427,98 @@ def snapshot(
         else Decimal("1")
     )
 
-    # SIMPLE projected % (bar display): avg_daily × total_trading_days × active_rate.
-    # The active_rate factor brings the displayed % into line with the $
-    # projection (which uses project_year_with_plans w/ active_rate).
-    year_simple_proj_gross_pct = (
-        year_avg_gross_rate * Decimal(total_year_nyse) * active_rate_for_proj
-    )
-    year_simple_proj_net_pct = (
-        year_avg_net_rate * Decimal(total_year_nyse) * active_rate_for_proj
-    )
+    # Month trading-day counts.
+    if month_as_of.month == 12:
+        month_last_day = date(month_as_of.year, 12, 31)
+    else:
+        month_last_day = date(month_as_of.year, month_as_of.month + 1, 1) - timedelta(days=1)
+    month_first_day = date(month_as_of.year, month_as_of.month, 1)
+    total_month_nyse = len(trading_days_between(month_first_day, month_last_day))
+    nyse_remaining_month = len(trading_days_between(
+        month_as_of + timedelta(days=1), month_last_day
+    ))
 
-    # Yearly tile $ projection: project_year_with_plans with NO plans. This
-    # is the "what the strategy would produce if I made no further capital
-    # moves" number. The Annual Projection tile uses the same function with
-    # the user's actual planned changes — so when no plans are active, the
-    # two tiles show identical $ amounts.
-    yearly_proj = project_year_with_plans(
-        current_balance=latest.closing_balance,
-        as_of=as_of,
-        commission_rate=commission_rate,
-        daily_rate=year_avg_gross_rate,
-        active_rate=active_rate_for_proj,
-        planned_changes=[],
+    # ---- Projection builder: one call per rate → (month_detail, year_detail) ----
+    # Monthly and Yearly projections go through the SAME walk function; the
+    # Monthly scope is just that walk capped at month-end via `until_date`.
+    # So Monthly_Dec + YTD ≡ Yearly by construction. The year-scope %s
+    # (Option B: "what %/yr does this rate imply for 2026") are identical on
+    # both tiles for a given rate — same rate → same year projection.
+    def _build_projection(rate_gross: Decimal, rate_net: Decimal):
+        year_proj = project_year_with_plans(
+            current_balance=latest.closing_balance, as_of=as_of,
+            commission_rate=commission_rate,
+            daily_rate=rate_gross, active_rate=active_rate_for_proj,
+            planned_changes=[],
+        )
+        year_gross_total = ytd_gross + year_proj.projected_gross_pl
+        year_net_total = ytd_net + year_proj.projected_net_pl
+        # %/yr annotation: rate-based annualized pace (what the header has
+        # always used). Independent of mid-year capital additions. Same
+        # formula for lifetime and t30 so they're directly comparable.
+        year_pct_gross = rate_gross * Decimal(total_year_nyse) * active_rate_for_proj
+        year_pct_net = rate_net * Decimal(total_year_nyse) * active_rate_for_proj
+
+        if is_past_month:
+            # Past month: month projection = realized.
+            month_gross_total = mtd_gross
+            month_net_total = mtd_net
+        else:
+            month_proj = project_year_with_plans(
+                current_balance=latest.closing_balance, as_of=as_of,
+                commission_rate=commission_rate,
+                daily_rate=rate_gross, active_rate=active_rate_for_proj,
+                planned_changes=[],
+                until_date=month_last_day,
+            )
+            month_gross_total = mtd_gross + month_proj.projected_gross_pl
+            month_net_total = mtd_net + month_proj.projected_net_pl
+
+        month_detail = ProjectionDetail(
+            daily_gross_rate=rate_gross,
+            daily_net_rate=rate_net,
+            projected_gross_pl=month_gross_total,
+            projected_net_pl=month_net_total,
+            year_projected_gross_pct=year_pct_gross,
+            year_projected_net_pct=year_pct_net,
+        )
+        year_detail = ProjectionDetail(
+            daily_gross_rate=rate_gross,
+            daily_net_rate=rate_net,
+            projected_gross_pl=year_gross_total,
+            projected_net_pl=year_net_total,
+            year_projected_gross_pct=year_pct_gross,
+            year_projected_net_pct=year_pct_net,
+        )
+        return month_detail, year_detail, year_proj
+
+    lifetime_month, lifetime_year, lifetime_yearproj_obj = _build_projection(
+        lifetime_gross_rate, lifetime_net_rate
     )
-    year_proj_gross = ytd_gross + yearly_proj.projected_gross_pl
-    year_proj_net = ytd_net + yearly_proj.projected_net_pl
+    if have_t30:
+        t30_month, t30_year, _ = _build_projection(t30_gross_rate, t30_net_rate)
+    else:
+        t30_month = t30_year = None
+
+    month_tile = MonthTile(
+        year=month_as_of.year,
+        month=month_as_of.month,
+        is_closed=(month_as_of != as_of),
+        gross_pl=mtd_gross,
+        gross_pct=_safe_pct(mtd_gross, balance_at_month_start),
+        net_pl=mtd_net,
+        net_pct=_safe_pct(mtd_net, balance_at_month_start),
+        avg_daily_gross_rate=lifetime_gross_rate,
+        avg_daily_net_rate=lifetime_net_rate,
+        remaining_trading_days=nyse_remaining_month,
+        total_trading_days=total_month_nyse,
+        projected_gross_pl=lifetime_month.projected_gross_pl,
+        projected_net_pl=lifetime_month.projected_net_pl,
+        projected_gross_pct=lifetime_month.year_projected_gross_pct,
+        projected_net_pct=lifetime_month.year_projected_net_pct,
+        projection_lifetime=lifetime_month,
+        projection_trailing30=t30_month,
+    )
 
     year_tile = YearTile(
         year=as_of.year,
@@ -511,15 +526,17 @@ def snapshot(
         gross_pct=_safe_pct(ytd_gross, balance_at_year_start),
         net_pl=ytd_net,
         net_pct=_safe_pct(ytd_net, balance_at_year_start),
-        avg_daily_gross_rate=year_avg_gross_rate,
-        avg_daily_net_rate=year_avg_net_rate,
+        avg_daily_gross_rate=lifetime_gross_rate,
+        avg_daily_net_rate=lifetime_net_rate,
         remaining_trading_days=nyse_remaining_year,
         total_trading_days=total_year_nyse,
-        projected_gross_pl=year_proj_gross,
-        projected_net_pl=year_proj_net,
-        projected_gross_pct=year_simple_proj_gross_pct,
-        projected_net_pct=year_simple_proj_net_pct,
-        projected_year_end_balance=yearly_proj.projected_balance,
+        projected_gross_pl=lifetime_year.projected_gross_pl,
+        projected_net_pl=lifetime_year.projected_net_pl,
+        projected_gross_pct=lifetime_year.year_projected_gross_pct,
+        projected_net_pct=lifetime_year.year_projected_net_pct,
+        projected_year_end_balance=lifetime_yearproj_obj.projected_balance,
+        projection_lifetime=lifetime_year,
+        projection_trailing30=t30_year,
     )
 
     # ---- annual projection (incorporates planned future capital changes) ----
@@ -544,17 +561,14 @@ def snapshot(
         current_balance=latest.closing_balance,
         as_of=as_of,
         commission_rate=commission_rate,
-        daily_rate=year_avg_gross_rate,
+        daily_rate=lifetime_gross_rate,
         active_rate=active_rate_for_proj,
         planned_changes=planned_changes,
     )
     # Full-year totals = YTD (already realized) + projected remainder. The $
     # amounts ARE expected to grow with planned deposits (more capital → more
-    # earnings). The %s on the other hand are RATE-based: they represent
-    # "what return rate the strategy is producing", which is independent of
-    # how much capital is currently working. So we use the same simple
-    # avg_daily × total_trading_days figure as the Yearly tile's bar — it
-    # doesn't move when the user adds planned capital changes.
+    # earnings). The %s stay rate-based: they're the lifetime-rate full-year
+    # projection %, so they don't move when planned deposits are added.
     full_year_gross = ytd_gross + annual_proj.projected_gross_pl
     full_year_net = ytd_net + annual_proj.projected_net_pl
     annual_projection_tile = AnnualProjectionTile(
@@ -563,8 +577,8 @@ def snapshot(
         projected_year_end_balance=annual_proj.projected_balance,
         projected_gross_pl=full_year_gross,
         projected_net_pl=full_year_net,
-        projected_gross_pct=year_simple_proj_gross_pct,
-        projected_net_pct=year_simple_proj_net_pct,
+        projected_gross_pct=lifetime_year.year_projected_gross_pct,
+        projected_net_pct=lifetime_year.year_projected_net_pct,
     )
     planned_changes_out = [PlannedCapitalChangeOut(**r) for r in planned_rows]
 
@@ -640,8 +654,10 @@ def snapshot(
     for m in range(1, 13):
         base = balance_at_month_start(m)
         if m == as_of.month and m in monthly_gross_totals:
-            gross = month_proj_gross
-            net = month_proj_net
+            # Current month: use the MonthTile's full-month projection (which
+            # reuses the lifetime-rate walk capped at month-end).
+            gross = Decimal(str(month_tile.projected_gross_pl))
+            net = Decimal(str(month_tile.projected_net_pl))
             gpct = gross / base if base > 0 else ZERO
             npct = net / base if base > 0 else ZERO
             annual_bars.append(

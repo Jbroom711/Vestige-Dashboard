@@ -9,6 +9,7 @@ from app.calc import (
     derive_pct_from_balance,
     evolve_balance,
     forecast_year_end,
+    project_year_with_plans,
 )
 
 
@@ -244,3 +245,70 @@ def test_forecast_monthly_fee_deduction_lowers_balance_vs_pure_compounding():
     # assert the projection is less than the same gross factor without the fee.
     pure_gross = states[-1].closing_balance * (D("1.05") ** D("21"))
     assert result.projected_closing_balance < pure_gross
+
+
+# ---------------------------------------------------------------------------
+# project_year_with_plans: until_date capping + Monthly-vs-Yearly invariant
+# ---------------------------------------------------------------------------
+def test_project_year_until_date_month_scope_matches_year_slice():
+    """The Monthly tile's projection is implemented as the same walk as the
+    Yearly tile's, capped at month-end via `until_date`. Verify the two
+    agree for the current month's slice.
+
+    Scenario: today = Nov 20. Both calls use the same daily_rate and
+    active_rate with no planned changes. The Monthly projection from
+    Nov 21 → Nov 30 must equal the Yearly projection's first-month
+    contribution over the same window.
+    """
+    as_of = date(2026, 11, 20)
+    bal = D("100000")
+    rate = D("0.001")   # 0.1%/day
+    active = D("0.95")
+
+    monthly = project_year_with_plans(
+        current_balance=bal, as_of=as_of,
+        commission_rate=D("0.40"), daily_rate=rate,
+        active_rate=active, planned_changes=[],
+        until_date=date(2026, 11, 30),
+    )
+    yearly = project_year_with_plans(
+        current_balance=bal, as_of=as_of,
+        commission_rate=D("0.40"), daily_rate=rate,
+        active_rate=active, planned_changes=[],
+    )
+    # The yearly walk includes Nov (same as monthly) PLUS Dec. Monthly ends
+    # after Nov's fee is deducted; yearly keeps compounding into Dec.
+    assert monthly.projected_gross_pl > D("0")
+    assert yearly.projected_gross_pl > monthly.projected_gross_pl
+    # The Nov slice should be identical — we reconstruct it by running a
+    # yearly projection as of Dec 1 (which starts the walk at Dec 1, skipping Nov).
+    # Then yearly_total - dec_only == nov_only (i.e. our monthly result).
+    dec_only = project_year_with_plans(
+        current_balance=monthly.projected_balance,  # bal after Nov's fee
+        as_of=date(2026, 11, 30),
+        commission_rate=D("0.40"), daily_rate=rate,
+        active_rate=active, planned_changes=[],
+    )
+    reconstructed_year_end = dec_only.projected_balance
+    # Allow $1 of Decimal rounding slack across the two-call reconstruction.
+    assert abs(yearly.projected_balance - reconstructed_year_end) < D("1")
+
+
+def test_project_year_until_date_december_equals_full_year():
+    """Passing until_date = Dec 31 should be a no-op vs the default."""
+    as_of = date(2026, 6, 15)
+    bal = D("500000")
+    with_cap = project_year_with_plans(
+        current_balance=bal, as_of=as_of,
+        commission_rate=D("0.40"), daily_rate=D("0.001"),
+        active_rate=D("0.95"), planned_changes=[],
+        until_date=date(2026, 12, 31),
+    )
+    without_cap = project_year_with_plans(
+        current_balance=bal, as_of=as_of,
+        commission_rate=D("0.40"), daily_rate=D("0.001"),
+        active_rate=D("0.95"), planned_changes=[],
+    )
+    assert with_cap.projected_balance == without_cap.projected_balance
+    assert with_cap.projected_gross_pl == without_cap.projected_gross_pl
+    assert with_cap.projected_net_pl == without_cap.projected_net_pl
