@@ -444,7 +444,7 @@ def snapshot(
     # So Monthly_Dec + YTD ≡ Yearly by construction. The year-scope %s
     # (Option B: "what %/yr does this rate imply for 2026") are identical on
     # both tiles for a given rate — same rate → same year projection.
-    def _build_projection(rate_gross: Decimal, rate_net: Decimal):
+    def _build_projection(rate_gross: Decimal, rate_net: Decimal, active_days: int):
         year_proj = project_year_with_plans(
             current_balance=latest.closing_balance, as_of=as_of,
             commission_rate=commission_rate,
@@ -481,6 +481,7 @@ def snapshot(
             projected_net_pl=month_net_total,
             year_projected_gross_pct=year_pct_gross,
             year_projected_net_pct=year_pct_net,
+            active_days=active_days,
         )
         year_detail = ProjectionDetail(
             daily_gross_rate=rate_gross,
@@ -489,14 +490,17 @@ def snapshot(
             projected_net_pl=year_net_total,
             year_projected_gross_pct=year_pct_gross,
             year_projected_net_pct=year_pct_net,
+            active_days=active_days,
         )
         return month_detail, year_detail, year_proj
 
     lifetime_month, lifetime_year, lifetime_yearproj_obj = _build_projection(
-        lifetime_gross_rate, lifetime_net_rate
+        lifetime_gross_rate, lifetime_net_rate, len(all_active)
     )
     if have_t30:
-        t30_month, t30_year, _ = _build_projection(t30_gross_rate, t30_net_rate)
+        t30_month, t30_year, _ = _build_projection(
+            t30_gross_rate, t30_net_rate, TRAILING_WINDOW_DAYS
+        )
     else:
         t30_month = t30_year = None
 

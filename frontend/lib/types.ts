@@ -114,6 +114,7 @@ export interface ProjectionDetail {
   projectedNetPl: MoneyStr;
   yearProjectedGrossPct: PctStr;
   yearProjectedNetPct: PctStr;
+  activeDays: number;
 }
 
 export interface MonthTile {

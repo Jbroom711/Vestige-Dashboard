@@ -195,6 +195,7 @@ class ProjectionDetail(BaseModel):
     projected_net_pl: Decimal
     year_projected_gross_pct: Decimal
     year_projected_net_pct: Decimal
+    active_days: int  # number of non-zero trading days the rate is based on
 
 
 class MonthTile(BaseModel):

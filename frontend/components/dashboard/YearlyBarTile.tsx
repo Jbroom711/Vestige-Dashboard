@@ -127,7 +127,7 @@ function DollarPair({
       {/* Line 2 — Lifetime projected E */}
       <ProjRow
         amount={lifetimeFull}
-        labelPrefix="lifetime"
+        labelPrefix={`LTD (t${lifetime.activeDays})`}
         detail={lifetime}
         tone={tone}
         color={color}
