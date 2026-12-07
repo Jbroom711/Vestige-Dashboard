@@ -96,9 +96,12 @@ else:
 - Shown in the UI as "net invested to date."
 - **Not** used for daily return % — that uses prior balance (time-weighted).
 
-### Forecast (year-end net)
-- Simple projection: `avg_daily_gain_rate * remaining_trading_days_to_Dec_31`, applied to the most recent balance and compounded.
-- Count trading days from the day after last entry to Dec 31 of the current year.
+### Forecasts (Monthly + Yearly, unified)
+- Both the Monthly tile and the Yearly tile project forward with the **same compounding walk** (`project_year_with_plans` in `calc.py`), just with different stop dates: Monthly uses `until_date=month_last_day`, Yearly runs to Dec 31. This guarantees the invariant `Monthly_Dec + YTD ≡ Yearly`.
+- Daily rate source is the **lifetime geometric mean** of realized daily rates (all active trading days since inception). A second **trailing-30** rate is computed in parallel (last 30 non-zero days) and exposed alongside.
+- Each tile returns a `projection_lifetime` and a `projection_trailing_30` block (null if < 30 active days of history). Both blocks carry `daily_gross_rate`, `daily_net_rate`, period-scoped projected `$`, and year-scoped projected `%` (`rate × total_year_nyse × active_rate`) so the UI can show `$X E` with annotation `lifetime X%/yr · 0.XX%/day` and a second `t30` line under it.
+- The flat `projected_*` fields on the tile mirror the lifetime block for backward compat — primary projection is always lifetime-rate.
+- Trading days are counted from the day after the last realized entry to the stop date.
 
 ## Data model
 
